@@ -32,18 +32,6 @@ def require(body, *patterns):
 def after_locals(code):
     return lambda b: once(b, r'^(    \.locals \d+\n)', lambda m: m[1] + code)
 
-def wrap_aliases(getters, n):
-    """list = account.getX();  ->  list = FromAddresses.with(list, account);"""
-    pat = (r'^(    invoke-interface \{(\w+)\}, ' + re.escape(ACC) + r'->(?:' + getters + r')\(\)Ljava/util/List;\n'
-           r'(?:\s*\n|    \.line \d+\n)*    move-result-object (\w+)\n)')
-    def repl(m):
-        acct, out = m[2], m[3]
-        if acct != out:
-            return m[1] + f'\n    invoke-static {{{out}, {acct}}}, {H}->with(Ljava/util/List;{ACC})Ljava/util/List;\n\n    move-result-object {out}\n'
-        # The result overwrites the account register: evaluate through a helper that takes the account first.
-        raise SystemExit('account register clobbered at ' + m[0])
-    return lambda b: once(b, pat, repl, n)
-
 # 1. App start: remember the application context.
 edit(APP, 'attachBaseContext(',
      after_locals(f'\n    invoke-static/range {{p0 .. p0}}, {H}->init(Landroid/content/Context;)V\n'))
@@ -56,10 +44,13 @@ def picker_entries(b):
              lambda m: f'    iget-boolean v6, p0, {PICK};->mUseSmtpEmailAddress:Z\n\n    if-eqz v6, :from_skip\n\n'
                        f'    invoke-static {{v5, v2}}, {H}->with(Ljava/util/List;{ACC})Ljava/util/List;\n\n'
                        f'    move-result-object v5\n\n    :from_skip\n' + m[1])
-    return once(b, r'^(    return-object v0\n)',
+    b = once(b, r'^(    return-object v0\n)',
                 lambda m: f'    iget-boolean v1, p0, {PICK};->mUseSmtpEmailAddress:Z\n\n    if-eqz v1, :from_done\n\n'
-                          f'    invoke-static {{v0}}, {H}->addEditRow(Ljava/util/List;)V\n\n    :from_done\n' + m[1])
+                          f'    invoke-static {{v0, p0}}, {H}->addEditRow(Ljava/util/List;{PICK};)V\n\n    :from_done\n' + m[1])
+    return b
 edit(PICKER, 'makeAccountEntries(', picker_entries)
+edit(PICKER, 'bind(' + ACC, after_locals(
+    f'\n    invoke-static {{p0, p1, p2}}, {H}->beforeBind({PICK};{ACC}Ljava/lang/String;)V\n'))
 
 # 3. Picker tap: intercept the edit row.
 edit(PICKER_LISTENER, 'onItemSelected(',
@@ -78,7 +69,17 @@ edit(PICKER_LISTENER, 'onItemSelected(',
 '''))
 
 # 4. Compose: resolve a From address, and match it against the recipients of the message being replied to.
-edit(VIEW_MODEL, 'getFromAccount(', wrap_aliases('getRawAliases|getAliases', 2))
+MSG = O + 'olmcore/model/interfaces/Message;'
+CACC = O + 'compose/model/ComposeAccount;'
+def from_account(b):
+    pat = (r'^(    invoke-interface \{p1\}, ' + re.escape(ACC) + r'->(?:getRawAliases|getAliases)\(\)Ljava/util/List;\n'
+           r'(?:\s*\n|    \.line \d+\n)*    move-result-object p0\n)')
+    return once(b, pat, lambda m: m[1] + f'''
+    invoke-static {{p0, p1, p2}}, {H}->with(Ljava/util/List;{ACC}Ljava/lang/String;)Ljava/util/List;
+
+    move-result-object p0
+''', 2)
+edit(VIEW_MODEL, 'getFromAccount(', from_account)
 
 def reply_match(b):
     require(b, r'^    \.locals 5$', r'^    check-cast v0, ' + re.escape(O) + r'compose/model/ComposeAccount;$')
@@ -88,11 +89,28 @@ def reply_match(b):
     return once(b, pat, lambda m: m[1] + f'''
     iget-object v3, v0, {O}compose/model/ComposeAccount;->omAccount:{ACC}
 
-    invoke-static {{{m[2]}, v3}}, {H}->with(Ljava/util/List;{ACC})Ljava/util/List;
+    invoke-static {{{m[2]}, v3, p1}}, {H}->with(Ljava/util/List;{ACC}{MSG})Ljava/util/List;
 
     move-result-object {m[2]}
 ''', 2)
 edit(VIEW_MODEL, 'setupFromEmailFromReferenceMessage(', reply_match)
+
+# Reply All: the engine's draft has its own recipients; take the user's addresses out of those too.
+VM = O + 'compose/ComposeViewModel;'
+def clean_draft(b):
+    require(b, r'^    \.locals [3-9]$')
+    return after_locals(f'''
+    iget-object v0, p0, {VM}->mDraftManager:{O}olmcore/managers/interfaces/DraftManager;
+
+    iget-object v1, p0, {VM}->mAccount:{O}compose/BindingLiveData;
+
+    invoke-virtual {{v1}}, Landroidx/lifecycle/s0;->getValue()Ljava/lang/Object;
+
+    move-result-object v1
+
+    invoke-static {{v0, p1, p2, p3, v1}}, {H}->cleanDraft({O}olmcore/managers/interfaces/DraftManager;{O}olmcore/enums/SendType;{O}olmcore/model/interfaces/MessageId;{MSG}Ljava/lang/Object;)V
+''')(b)
+edit(VIEW_MODEL, 'setupReferenceMessage(', clean_draft)
 
 # 5. Reply all: treat custom addresses as "me". v0 (false) is returned at the end, so borrow v1 for the account.
 def same_email(b):
@@ -100,8 +118,17 @@ def same_email(b):
     pat = (r'^(    invoke-interface \{p0\}, ' + re.escape(ACC) + r'->(?:getRawAliases|getAliases)\(\)Ljava/util/List;\n'
            r'(?:\s*\n|    \.line \d+\n)*    move-result-object p0\n)')
     return once(b, pat, lambda m: '    move-object v1, p0\n\n' + m[1] +
-                f'\n    invoke-static {{p0, v1}}, {H}->with(Ljava/util/List;{ACC})Ljava/util/List;\n\n    move-result-object p0\n', 2)
+                f'\n    invoke-static {{p0, v1, p1}}, {H}->with(Ljava/util/List;{ACC}Ljava/lang/String;)Ljava/util/List;\n\n    move-result-object p0\n', 2)
 edit(UTILITY, 'hasSameEmail(', same_email)
+def reply_all(b):
+    pat = (r'^(    invoke-static \{p0, p1\}, ' + re.escape(O) + r'compose/ComposeUtility;->buildReplyTo\([^\n]*\n'
+           r'(?:\s*\n|    \.line \d+\n)*    move-result-object (\w+)\n)')
+    return once(b, pat, lambda m: m[1] + f'''
+    invoke-static {{{m[2]}, p0, p1}}, {H}->keepSender(Ljava/util/List;{MSG}{CACC})Ljava/util/List;
+
+    move-result-object {m[2]}
+''')
+edit(UTILITY, 'buildReplyAllToRecipients(', reply_all)
 
 # 6. Sign-in: the OAuth redirect URI is derived from the signing certificate. Re-signing would yield one that is
 #    not registered for Outlook, so keep the registered value for this package only.

@@ -53,6 +53,7 @@ The first time only, uninstall Microsoft's own Outlook, because it has a differe
 2. New email, tap the account name at the top: your From addresses are listed.
 3. Send from one of them to an outside mailbox and check the sender.
 4. Reply to a message sent to one of them: From is already set to it.
+5. Reply All to it: your own address is not among the recipients, and you don't get a copy.
 
 Then delete the older original APK if you like.
 
@@ -92,9 +93,13 @@ What each hook in `patch/apply_hooks.py` does, for whoever adjusts it:
 | `ComposeViewModel.getFromAccount` | Accepts your addresses as a valid From |
 | `ComposeViewModel.setupFromEmailFromReferenceMessage` | Sets From on Reply |
 | `ComposeUtility.hasSameEmail` | Leaves your addresses off Reply All |
+| `ComposeUtility.buildReplyAllToRecipients` | Keeps the sender when they are at one of your domains |
+| `ComposeViewModel.setupReferenceMessage` | Takes your addresses out of the stored Reply All draft, which is what gets sent |
+| `AccountPickerView.bind` | Adds a row for an address matched by domain, so the picker can show it |
 | `PackageHelper.getSha1SignatureForPackage` | Keeps Outlook's registered sign-in redirect URI |
 
 - Class paths are in `patch/hook_targets.py`. The disassembled code of the last build is in `work/build/smali/`.
+- Run `patch/test.sh` after changing `FromAddresses.java`.
 - All of it relies on Outlook's own alias support: `OMAccount.getRawAliases()` and `DraftManager.setDraftSenderEmail()`. If a method has moved, look for the code that calls those.
 - The `require(...)` checks guard the registers a hook uses. Recheck the registers before changing one; don't just delete it.
 - If Microsoft ever lets you pick any From address, you no longer need this patch.

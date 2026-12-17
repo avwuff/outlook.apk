@@ -2,9 +2,10 @@
 
 Patches the Microsoft Outlook APK so you can send from addresses Outlook doesn't list, such as distribution lists you have **Send As** permission on.
 
-- **Picking From:** tap the account name at the top of the compose screen. **Add or edit From addresses…** lets you enter addresses, one per line, per account.
-- **Reply:** From is set to the first of your addresses found in the original's To, Cc or Bcc.
-- **Reply All:** your addresses are left off the recipients.
+- **Picking From:** tap the account name at the top of the compose screen. **Add or edit From addresses…** lets you enter addresses or domains, one per line, per account.
+- **Domains:** an entry such as `@example.com` makes every address at that domain count as yours when replying. It isn't shown in the picker, and doesn't include subdomains. Don't use it for a domain where other people get mail.
+- **Reply:** From is set to the first of your addresses found in the original's To, Cc or Bcc. Domains are used only if none of your exact addresses is there.
+- **Reply All:** your addresses, and any at your domains, are left off the recipients. The person who wrote the message is kept, even at one of your domains.
 
 For personal use. The APK is Microsoft's and isn't included or for redistribution.
 
@@ -12,6 +13,7 @@ For personal use. The APK is Microsoft's and isn't included or for redistributio
 
 ```
 patch/src/            FromAddresses, the helper class added to the app
+patch/test.sh         tests the address matching on this computer (tests in patch/test/)
 patch/stubs/          compile-time stand-ins for the Outlook classes it uses
 patch/hook_targets.py the Outlook classes that get hooks
 patch/find_dex.py     finds which code files hold them

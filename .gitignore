@@ -1,0 +1,8 @@
+# Microsoft's APKs, our builds, downloaded tools and scratch output
+*.apk
+*.idsig
+/tools/
+/work/
+# Signing keys live outside the repo (see README "Signing key")
+*.keystore
+__pycache__/

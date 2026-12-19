@@ -12,13 +12,16 @@ For personal use. The APK is Microsoft's and isn't included or for redistributio
 ## Layout
 
 ```
-patch/src/            FromAddresses, the helper class added to the app
+patch/src/            FromAddresses and PkgContext, the helper classes added to the app
 patch/test.sh         tests the address matching on this computer (tests in patch/test/)
 patch/stubs/          compile-time stand-ins for the Outlook classes it uses
 patch/hook_targets.py the Outlook classes that get hooks
 patch/find_dex.py     finds which code files hold them
 patch/apply_hooks.py  inserts the hooks into Outlook's code; stops if an anchor no longer matches
 patch/build.sh        original APK -> patched, signed APK
+patch/build-av.sh     original APK -> patched, renamed, signed "Av Outlook" APK (co-installable)
+patch/av_resources.py renames the package, label, authorities and icon for the Av Outlook build
+patch/rebuild-av-fast.sh  rebuilds Av Outlook after a code-only change, reusing the last resources
 patch/sign.sh         signs an aligned APK
 tools/                JDK 21, build-tools 36, platform 36, smali libraries (not committed)
 ```
@@ -50,3 +53,26 @@ Builds are signed with the same key as withings-sync, and fail without it. The k
 The keystore path and alias are in `patch/signing.properties`. `WITHINGS_SYNC_KEYSTORE`, `WITHINGS_SYNC_KEYSTORE_PASSWORD`, `WITHINGS_SYNC_KEY_ALIAS` and `WITHINGS_SYNC_KEY_PASSWORD` override these.
 
 Android won't update an app across different keys, so uninstall Microsoft's Outlook before the first install.
+
+## Co-installable build (Av Outlook)
+
+`patch/build-av.sh` produces **Av Outlook**: the same patch under a different package (`net.avbrand.avoutlook.mailer`) and name, so it installs *alongside* the real Outlook instead of replacing it. Because the package differs, no uninstall is needed. Keep Microsoft's Outlook for push notifications and use Av Outlook to send or reply.
+
+```sh
+patch/build-av.sh ["<original.apk>"] ["<badge.png>"]
+```
+
+The result is `AvOutlook-<abi>.apk`. Its icon is Outlook's with a small overlay in the corner taken from `badge.png` — a transparent PNG, `work/av_badge.png` by default. Building takes a few minutes longer than `build.sh` because the resources are decoded and rebuilt for the rename.
+
+Beyond the rename it also:
+
+- **drops broker sign-in**, so it never hands authentication to another app (Link to Windows, Authenticator) and always uses the embedded web page; and
+- **keeps OneAuth's identity as Outlook's**, so the OAuth redirect still matches the one Microsoft registered and sign-in works under the new package. The sign-in screens are redirected to open in Av Outlook rather than the installed Outlook.
+
+Both are no-ops in the normal `build.sh`.
+
+After one full `build-av.sh`, a code-only change — not resources, the manifest or the icon — rebuilds faster by swapping the patched code into the previous build instead of decoding the resources again:
+
+```sh
+patch/build.sh && patch/rebuild-av-fast.sh
+```

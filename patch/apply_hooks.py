@@ -130,8 +130,14 @@ def reply_all(b):
 ''')
 edit(UTILITY, 'buildReplyAllToRecipients(', reply_all)
 
-# 6. Sign-in: the OAuth redirect URI is derived from the signing certificate. Re-signing would yield one that is
-#    not registered for Outlook, so keep the registered value for this package only.
+# 6. Sign-in: the OAuth redirect URI is derived from the package name and signing certificate. Re-signing, and
+#    renaming the package for "Av Outlook", would both yield a redirect that is not registered for Outlook and
+#    that OneAuth itself rejects as inconsistent with the running app. OneAuth derives its own "expected"
+#    redirect through getBrokerRedirectUri(context, getPackageName()), so forcing that method's package argument
+#    to the real Outlook package (and the cert hash below to Outlook's) makes the config path and OneAuth's own
+#    derivation produce the same registered value, which AAD also accepts. For the stock package this is a no-op.
+edit(PACKAGE_HELPER, 'getBrokerRedirectUri(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;',
+     after_locals('\n    const-string p1, "com.microsoft.office.outlook"\n'))
 edit(PACKAGE_HELPER, 'getSha1SignatureForPackage(',
      after_locals('''
     const-string v0, "com.microsoft.office.outlook"
@@ -148,6 +154,64 @@ edit(PACKAGE_HELPER, 'getSha1SignatureForPackage(',
 
     :from_continue
 '''))
+
+# 6b. OneAuth builds its OAuth redirect URI natively from the context's getPackageName() and the cert hash for
+#     that package, and rejects its own config when the two do not match. For the renamed "Av Outlook" build the
+#     running package is not Outlook's, so sign-in cannot be configured. Give OneAuth the stock Outlook package
+#     name in two ways in getAppConfiguration: the appId argument (a literal) and a context wrapper that reports
+#     the stock package (PkgContext) for the argument OneAuth reads natively. The cert hash then resolves to
+#     Outlook's registered one through the getSha1SignatureForPackage hook above. On the stock build the package
+#     is already Outlook's, so both changes are no-ops there.
+def oneauth_config(b):
+    b = once(b, r'    iget-object v0, p0, Lcom/microsoft/office/outlook/oneauth/OneAuthManagerImpl;->context:Landroid/content/Context;\n\n'
+                r'    invoke-virtual \{v0\}, Landroid/content/Context;->getPackageName\(\)Ljava/lang/String;\n\n'
+                r'    move-result-object (v\d+)\n',
+             lambda m: f'    const-string {m.group(1)}, "com.microsoft.office.outlook"\n', 2)
+    b = once(b, r'(    iget-object v7, p0, Lcom/microsoft/office/outlook/oneauth/OneAuthManagerImpl;->context:Landroid/content/Context;\n)',
+             lambda m: m.group(1) + '\n    invoke-static {v7}, Lfromalias/PkgContext;->wrap(Landroid/content/Context;)Landroid/content/Context;\n\n    move-result-object v7\n', 2)
+    return b
+edit(ONEAUTH_MANAGER, 'getAppConfiguration()Lcom/microsoft/authentication/AppConfiguration;', oneauth_config)
+
+# 6c. OneAuth captures its context at its first native call (readDeviceInfo), before getAppConfiguration runs, so
+#     wrap the stored context field in the constructor. Then every OneAuth call sees the stock-package wrapper.
+def wrap_ctx_field(b):
+    return once(b, r'(    iput-object p2, p0, Lcom/microsoft/office/outlook/oneauth/OneAuthManagerImpl;->context:Landroid/content/Context;\n)',
+        lambda m: '    invoke-static {p2}, Lfromalias/PkgContext;->wrap(Landroid/content/Context;)Landroid/content/Context;\n\n    move-result-object p2\n\n' + m.group(1), 1)
+edit(ONEAUTH_MANAGER, 'constructor <init>(Lcom/acompli/accore/util/d0;Landroid/content/Context;', wrap_ctx_field)
+
+# 6d. The stock-package spoof (6b/6c) also makes OneAuth target its sign-in activity at the real Outlook app,
+#     which denies the launch. Correct the launch intent's component to this app's real package right after it
+#     is built. No-op on the stock build (real package is already Outlook's).
+def own_oneauth_activity(b):
+    return once(b, r'(    invoke-virtual \{p1, p2, p3\}, Landroid/content/Intent;->setClass\(Landroid/content/Context;Ljava/lang/Class;\)Landroid/content/Intent;\n)',
+        lambda m: m.group(1) + '\n    invoke-static {p1}, Lfromalias/FromAddresses;->ownComponent(Landroid/content/Intent;)V\n', 1)
+edit(EMBEDDED_BROWSER, 'navigateWithDataInternal(', own_oneauth_activity)
+
+# 6e. Same correction for MSAL's authorization activities (webview/current-task/silent/broker), whose launch
+#     intent is built here with new Intent(spoofedContext, Activity.class). Fix the finished intent's component.
+def own_msal_activity(b):
+    return once(b, r'    return-object v0\n\.end method',
+        '    invoke-static {v0}, Lfromalias/FromAddresses;->ownComponent(Landroid/content/Intent;)V\n\n    return-object v0\n.end method', 1)
+edit(AUTH_FACTORY, 'getAuthorizationActivityIntent(Lcom/microsoft/identity/common/internal/providers/oauth2/AuthorizationActivityParameters;)Landroid/content/Intent;', own_msal_activity)
+
+# 7. Broker-off: never hand sign-in to another app (Link to Windows, Authenticator, Company Portal). A re-signed
+#    Outlook fails the broker's signature check, and the renamed "Av Outlook" must not depend on a broker at all,
+#    so make broker discovery find nothing and always use the embedded web flow (as on a device with no broker).
+def stub_return(obj):
+    insn = 'return-object v0' if obj else 'return v0'
+    def fn(b):
+        head = re.match(r'(\.method[^\n]*\n)', b).group(1)
+        return head + f'    .locals 1\n\n    const/4 v0, 0x0\n\n    {insn}\n.end method'
+    return fn
+
+BROKER_DATA = 'Lcom/microsoft/identity/common/internal/broker/BrokerData;'
+DISCO_CB = 'Lcom/microsoft/identity/common/internal/activebrokerdiscovery/IBrokerDiscoveryClientTelemetryCallback;'
+edit(BROKER_VALIDATOR, 'isValidBrokerPackage(Ljava/lang/String;)Z', stub_return(False))
+edit(BROKER_VALIDATOR, 'isSignedByKnownKeys(Lcom/microsoft/identity/common/internal/broker/BrokerData;)Z', stub_return(False))
+edit(BROKER_VALIDATOR, 'isSignedByKnownKeys(Ljava/lang/String;Ljava/util/Set;)Z', stub_return(False))
+edit(BROKER_DISCOVERY, 'getActiveBroker(Z)' + BROKER_DATA, stub_return(True))
+edit(BROKER_DISCOVERY, 'getActiveBroker(Z' + DISCO_CB + ')' + BROKER_DATA, stub_return(True))
+edit(BROKER_DISCOVERY, 'getActiveBrokerWithInMemoryCache(' + DISCO_CB + ')' + BROKER_DATA, stub_return(True))
 
 for p, t in pending.items():
     p.write_text(t, encoding='utf-8', newline='\n')

@@ -1,7 +1,9 @@
 package fromalias;
 
 import android.app.AlertDialog;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.text.InputType;
@@ -55,6 +57,18 @@ public final class FromAddresses {
 
     /** Hook: Application.attachBaseContext. */
     public static void init(Context app) { sApp = app; }
+
+    /**
+     * Hook: OneAuth builds the sign-in activity's component from a context whose package name is spoofed to the
+     * stock Outlook value (needed so the OAuth redirect URI matches what Microsoft registered). That would aim
+     * the launch at the real Outlook app. Rewrite the component to this app's actual package so the activity
+     * starts here instead. A no-op on the stock build, where the real package already is Outlook's.
+     */
+    public static void ownComponent(Intent intent) {
+        if (sApp == null || intent == null) return;
+        ComponentName c = intent.getComponent();
+        if (c != null) intent.setClassName(sApp.getPackageName(), c.getClassName());
+    }
 
     private static SharedPreferences prefs() { return sApp.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
